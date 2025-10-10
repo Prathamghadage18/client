@@ -8,7 +8,7 @@ import { normalizeData } from "./normalizeData";
  */
 export async function fetchTreeData(excelPath = null) {
   try {
-    let url = "https://server-1-to9c.onrender.com/api/tree/from-file/";
+    let url = "https://server-tnbw.onrender.com/api/tree/from-file/";
     if (excelPath) {
       const qs = `?path=${encodeURIComponent(excelPath)}`;
       url = `${url}${qs}`;
@@ -55,7 +55,7 @@ export async function fetchTreeData(excelPath = null) {
  */
 export async function uploadTreeData(file) {
   try {
-    const url = "https://server-1-to9c.onrender.com/api/tree/upload/";
+    const url = "https://server-tnbw.onrender.com/api/tree/upload/";
     const formData = new FormData();
     formData.append('file', file);
 
