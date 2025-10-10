@@ -65,6 +65,11 @@ body,
   z-index: 10;
 }
 
+/* Allow vertical mode center-by-translate without affecting scaling */
+.tree-node[style*="translateX(-50%)"] {
+  transform: translateX(-50%);
+}
+
 .tree-node.selected {
   transform: scale(1.02);
   z-index: 40;

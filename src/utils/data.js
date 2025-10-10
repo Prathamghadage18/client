@@ -1,8 +1,6 @@
 // src/data.js
 import { normalizeData } from "./normalizeData";
 
-const baseUrl = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
-
 /**
  * fetchTreeData(excelPath)
  * - Default endpoint expects Django at /api/tree/from-file/
@@ -10,7 +8,7 @@ const baseUrl = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
  */
 export async function fetchTreeData(excelPath = null) {
   try {
-    let url = `${baseUrl}/api/tree/from-file/`;
+    let url = "http://127.0.0.1:8000/api/tree/from-file/";
     if (excelPath) {
       const qs = `?path=${encodeURIComponent(excelPath)}`;
       url = `${url}${qs}`;
@@ -57,7 +55,7 @@ export async function fetchTreeData(excelPath = null) {
  */
 export async function uploadTreeData(file) {
   try {
-    const url = `${baseUrl}/api/tree/upload/`;
+    const url = "http://127.0.0.1:8000/api/tree/upload/";
     const formData = new FormData();
     formData.append('file', file);
 

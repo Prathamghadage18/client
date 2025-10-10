@@ -10,6 +10,7 @@ export default function App() {
   const [specialParents, setSpecialParents] = useState(new Set());
   const [search, setSearch] = useState("");
   const [spreadNodeId, setSpreadNodeId] = useState(null);
+  const [layoutMode, setLayoutMode] = useState("horizontal");
   const [uploadLoading, setUploadLoading] = useState(false);
   const [uploadError, setUploadError] = useState(null);
 
@@ -33,6 +34,7 @@ export default function App() {
       setSpecialParents(new Set());
       setSearch("");
       setSpreadNodeId(null);
+      setLayoutMode("horizontal");
     } catch (err) {
       console.error("Failed to upload and load tree data:", err);
       setUploadError(err.message || "Unknown error while uploading data");
@@ -90,6 +92,8 @@ export default function App() {
             search={search}
             spreadNodeId={spreadNodeId}
             setSpreadNodeId={setSpreadNodeId}
+            layoutMode={layoutMode}
+            setLayoutMode={setLayoutMode}
           />
         ) : (
           <div className="flex items-center justify-center h-full text-gray-600 text-lg font-semibold">

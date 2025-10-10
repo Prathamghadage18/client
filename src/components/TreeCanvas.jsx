@@ -24,6 +24,8 @@ export default function TreeCanvas({
   search,
   spreadNodeId,
   setSpreadNodeId,
+  layoutMode = "horizontal",
+  setLayoutMode,
 }) {
   const containerRef = useRef(null);
   const svgRef = useRef(null);
@@ -32,6 +34,14 @@ export default function TreeCanvas({
   const [treeLayout, setTreeLayout] = useState({});
   const [contentSize, setContentSize] = useState({ width: 1000, height: 800 });
   const [paths, setPaths] = useState([]);
+  // Keep track of previously-expanded descendants per node so re-expanding restores them
+  const prevExpandedByNodeRef = useRef(new Map());
+
+  // Derived size for rendering depending on layout mode
+  const renderedSize =
+    layoutMode === "vertical"
+      ? { width: contentSize.height, height: contentSize.width }
+      : contentSize;
 
   // Helper to find node by id in original data
   const findNodeById = (dataObj, nodeId) => {
@@ -246,39 +256,69 @@ export default function TreeCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, expandedSet, spreadNodeId]);
 
-  // Enhanced collapse helper with depth tracking
+  // Enhanced collapse helper with depth tracking (correctly uses child.id)
   const collapseChildrenRecursively = (nodeId, setObjs) => {
     const node = findNodeById(data, nodeId);
     if (!node || !node.children) return setObjs;
-    for (const childId of Object.keys(node.children)) {
-      setObjs.delete(childId);
-      collapseChildrenRecursively(childId, setObjs);
+    for (const child of Object.values(node.children)) {
+      if (!child || !child.id) continue;
+      setObjs.delete(child.id);
+      collapseChildrenRecursively(child.id, setObjs);
     }
     return setObjs;
   };
 
+  // Collect all descendant ids for a node
+  const collectDescendantIds = (nodeId) => {
+    const node = findNodeById(data, nodeId);
+    const ids = [];
+    const walk = (n) => {
+      if (!n || !n.children) return;
+      for (const c of Object.values(n.children)) {
+        ids.push(c.id);
+        walk(c);
+      }
+    };
+    walk(node);
+    return ids;
+  };
+
   const onExpandToggle = (node) => {
     setExpandedSet((prev) => {
-      const n = new Set(prev);
-      if (n.has(node.id)) {
-        // collapsing this node
-        n.delete(node.id);
-        collapseChildrenRecursively(node.id, n);
-        // when a node is collapsed, make its parent the activeExpandedNode (if present)
-        const path = findPathToNode(data, node.id) || [];
+      const next = new Set(prev);
+      const nodeId = node.id;
+      const wasExpanded = next.has(nodeId);
+      if (wasExpanded) {
+        // Store previously expanded descendants for restore later
+        const allDesc = collectDescendantIds(nodeId);
+        const expandedDesc = allDesc.filter((id) => next.has(id));
+        if (expandedDesc.length > 0) {
+          prevExpandedByNodeRef.current.set(nodeId, new Set(expandedDesc));
+        }
+
+        // Collapse node and all descendants
+        next.delete(nodeId);
+        collapseChildrenRecursively(nodeId, next);
+
+        // Update active highlight to parent if any
+        const path = findPathToNode(data, nodeId) || [];
         if (path && path.length >= 2) {
           const parentNode = path[path.length - 2];
           setActiveExpandedNode(parentNode ? parentNode.id : null);
-        } else {
-          // no parent (it was a root or path not found)
-          if (activeExpandedNode === node.id) setActiveExpandedNode(null);
+        } else if (activeExpandedNode === nodeId) {
+          setActiveExpandedNode(null);
         }
-        return n;
       } else {
-        n.add(node.id);
-        setActiveExpandedNode(node.id);
-        return n;
+        // Expand node and restore previously expanded descendants if present
+        next.add(nodeId);
+        const saved = prevExpandedByNodeRef.current.get(nodeId);
+        if (saved && saved.size > 0) {
+          for (const id of saved) next.add(id);
+          prevExpandedByNodeRef.current.delete(nodeId);
+        }
+        setActiveExpandedNode(nodeId);
       }
+      return next;
     });
   };
 
@@ -415,6 +455,69 @@ export default function TreeCanvas({
   // build list of visible nodes from treeLayout (which has x,y added)
   const visibleNodes = getVisibleNodes(treeLayout);
 
+  // In vertical mode, compute non-overlapping positions and required width
+  const verticalLayoutComputed = (() => {
+    if (!visibleNodes || layoutMode !== "vertical") return null;
+    const levels = new Map();
+    for (const n of visibleNodes) {
+      const d = n.depth || 0;
+      if (!levels.has(d)) levels.set(d, []);
+      levels.get(d).push(n);
+    }
+    const positions = new Map();
+    const horizontalMargin = 80;
+    const minGap = 40;
+    const topMargin = LEFT_MARGIN;
+    const levelSpacing = NODE_HEIGHT + Math.max(V_GAP, 20);
+    const containerAvailWidth = Math.max(
+      400,
+      (renderedSize && renderedSize.width) || 1000
+    );
+    let requiredWidth = containerAvailWidth;
+
+    const sortedDepths = Array.from(levels.keys()).sort((a, b) => a - b);
+    for (const depth of sortedDepths) {
+      const nodesAtLevel = levels.get(depth) || [];
+      const count = nodesAtLevel.length;
+      if (count === 0) continue;
+      const widths = nodesAtLevel.map((n) =>
+        (n.type || "").toLowerCase() === "sensor" ? 600 : 200
+      );
+      const totalNodesWidth = widths.reduce((a, b) => a + b, 0);
+      const baseAvailable = containerAvailWidth - horizontalMargin * 2;
+      const neededForMinGaps = totalNodesWidth + (count + 1) * minGap;
+      const levelAvailable = Math.max(baseAvailable, neededForMinGaps);
+      const gap = (levelAvailable - totalNodesWidth) / (count + 1);
+      requiredWidth = Math.max(
+        requiredWidth,
+        levelAvailable + horizontalMargin * 2
+      );
+
+      let cursor = horizontalMargin + gap;
+      for (let i = 0; i < count; i++) {
+        const node = nodesAtLevel[i];
+        const w = widths[i];
+        const centerX = cursor + w / 2;
+        const topY = topMargin + depth * levelSpacing;
+        positions.set(node.id, { centerX, topY });
+        cursor += w + gap;
+      }
+    }
+
+    // Center single root at top center
+    if (levels.has(0)) {
+      const roots = levels.get(0) || [];
+      if (roots.length === 1) {
+        const root = roots[0];
+        const prev = positions.get(root.id);
+        if (prev)
+          positions.set(root.id, { ...prev, centerX: requiredWidth / 2 });
+      }
+    }
+
+    return { positions, requiredWidth };
+  })();
+
   // Enhanced connector paths computation with depth awareness
   useEffect(() => {
     const computePaths = () => {
@@ -424,8 +527,15 @@ export default function TreeCanvas({
       if (!rootEl || !svgEl || !treeContainerEl) return;
 
       // set container size
-      treeContainerEl.style.width = contentSize.width + "px";
-      treeContainerEl.style.height = contentSize.height + "px";
+      const computedWidth =
+        layoutMode === "vertical" && verticalLayoutComputed
+          ? Math.max(
+              verticalLayoutComputed.requiredWidth || 0,
+              renderedSize.width
+            )
+          : renderedSize.width;
+      treeContainerEl.style.width = computedWidth + "px";
+      treeContainerEl.style.height = renderedSize.height + "px";
 
       const containerRect = rootEl.getBoundingClientRect();
 
@@ -479,11 +589,19 @@ export default function TreeCanvas({
               const p1 = rects[node.id];
               const p2 = rects[child.id];
 
-              // **FIX: Use actual measured dimensions for connection points**
-              const x1 = p1.right;
-              const y1 = p1.top + p1.height / 2;
-              const x2 = p2.left;
-              const y2 = p2.top + p2.height / 2;
+              // Connection points depend on layout mode
+              let x1, y1, x2, y2;
+              if (layoutMode === "vertical") {
+                x1 = p1.left + p1.width / 2;
+                y1 = p1.bottom;
+                x2 = p2.left + p2.width / 2;
+                y2 = p2.top;
+              } else {
+                x1 = p1.right;
+                y1 = p1.top + p1.height / 2;
+                x2 = p2.left;
+                y2 = p2.top + p2.height / 2;
+              }
 
               // **FIX: Improved special connector detection**
               const isSpecialConnector =
@@ -580,6 +698,8 @@ export default function TreeCanvas({
     contentSize,
     spreadNodeId,
     specialParents,
+    layoutMode,
+    renderedSize,
   ]);
 
   const breadcrumbText = () => {
@@ -598,15 +718,20 @@ export default function TreeCanvas({
   useEffect(() => {
     if (containerRef.current) {
       const el = containerRef.current;
-
-      // scroll to the far right
-      el.scrollTo({
-        left: el.scrollWidth, // max horizontal
-        top: el.scrollTop, // keep current vertical position
-        behavior: "auto", // or "smooth" if you want animation
-      });
+      if (layoutMode === "vertical") {
+        // center horizontally and stick to top
+        const centerX = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
+        el.scrollTo({ left: centerX, top: 0, behavior: "auto" });
+      } else {
+        // scroll to the far right
+        el.scrollTo({
+          left: el.scrollWidth,
+          top: el.scrollTop,
+          behavior: "auto",
+        });
+      }
     }
-  }, [spreadNodeId, treeLayout, contentSize, data, expandedSet]);
+  }, [spreadNodeId, treeLayout, contentSize, data, expandedSet, layoutMode]);
 
   return (
     <div ref={containerRef} className="canvas hide-scrollbar ">
@@ -618,6 +743,22 @@ export default function TreeCanvas({
         <span className="ms-2" style={{ color: "#374151", fontSize: 13 }}>
           {breadcrumbText()}
         </span>
+        {setLayoutMode && (
+          <div className="ms-4 flex items-center gap-2">
+            <button
+              className="px-2 py-1 border rounded text-xs"
+              onClick={() =>
+                setLayoutMode(
+                  layoutMode === "horizontal" ? "vertical" : "horizontal"
+                )
+              }
+              title="Toggle layout orientation"
+            >
+              {layoutMode === "horizontal" ? "Vertical" : "Horizontal"}
+            </button>
+            <span className="text-gray-500 text-xs">Mode: {layoutMode}</span>
+          </div>
+        )}
       </div>
 
       <svg
@@ -634,10 +775,18 @@ export default function TreeCanvas({
           const depth = p.depth || 0;
           const isSpecial = !!p.special || depth >= 8;
           const curveFactor = isSpecial ? 0.15 : 0.25;
-          const dx = Math.max(40, Math.abs(x2 - x1) * curveFactor);
-          const c1x = x1 + dx;
-          const c2x = x2 - dx;
-          const d = `M ${x1} ${y1} C ${c1x} ${y1} ${c2x} ${y2} ${x2} ${y2}`;
+          let d;
+          if (layoutMode === "vertical") {
+            const dy = Math.max(40, Math.abs(y2 - y1) * curveFactor);
+            const c1y = y1 + dy;
+            const c2y = y2 - dy;
+            d = `M ${x1} ${y1} C ${x1} ${c1y} ${x2} ${c2y} ${x2} ${y2}`;
+          } else {
+            const dx = Math.max(40, Math.abs(x2 - x1) * curveFactor);
+            const c1x = x1 + dx;
+            const c2x = x2 - dx;
+            d = `M ${x1} ${y1} C ${c1x} ${y1} ${c2x} ${y2} ${x2} ${y2}`;
+          }
           return (
             <path
               key={idx}
@@ -653,22 +802,50 @@ export default function TreeCanvas({
       <div
         className="tree-container mb-10"
         ref={treeContainerRef}
-        style={{ width: contentSize.width, height: contentSize.height }}
+        style={{
+          width:
+            layoutMode === "vertical" && verticalLayoutComputed
+              ? Math.max(
+                  verticalLayoutComputed.requiredWidth || 0,
+                  renderedSize.width
+                )
+              : renderedSize.width,
+          height: renderedSize.height,
+        }}
       >
-        {visibleNodes.map((node) => (
-          <TreeNode
-            key={node.id}
-            node={node}
-            onExpandToggle={() => onExpandToggle(node)}
-            onSpreadToggle={() => onSpreadToggle(node)}
-            expanded={expandedSet.has(node.id)}
-            active={activeExpandedNode === node.id}
-            style={{ left: node.x, top: node.y }}
-            depth={node.depth || 0}
-            parentActive={node.parentActive || false}
-            spreadNodeId={spreadNodeId}
-          />
-        ))}
+        {visibleNodes.map((node) => {
+          const style = (() => {
+            if (layoutMode === "vertical") {
+              const rec =
+                verticalLayoutComputed &&
+                verticalLayoutComputed.positions &&
+                verticalLayoutComputed.positions.get(node.id);
+              if (rec)
+                return {
+                  left: rec.centerX,
+                  top: rec.topY,
+                  transform: "translateX(-50%)",
+                };
+              // Fallback to axis swap if no computed position
+              return { left: node.y, top: node.x };
+            }
+            return { left: node.x, top: node.y };
+          })();
+          return (
+            <TreeNode
+              key={node.id}
+              node={node}
+              onExpandToggle={() => onExpandToggle(node)}
+              onSpreadToggle={() => onSpreadToggle(node)}
+              expanded={expandedSet.has(node.id)}
+              active={activeExpandedNode === node.id}
+              style={style}
+              depth={node.depth || 0}
+              parentActive={node.parentActive || false}
+              spreadNodeId={spreadNodeId}
+            />
+          );
+        })}
       </div>
     </div>
   );
